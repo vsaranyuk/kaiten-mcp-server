@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.4.1] - 2025-07-03
+
+### 🧾 Checklists Support
+
+### Added
+- **6 новых tools для работы с чеклистами** (полный CRUD на чеклисте и его пунктах):
+  - `kaiten_create_checklist` — создать чеклист на карточке (поддерживает клонирование из шаблона через `source_share_id`, либо из существующего чеклиста через `items_source_checklist_id` + `exclude_item_ids`)
+  - `kaiten_update_checklist` — переименовать или изменить позицию чеклиста
+  - `kaiten_delete_checklist` — удалить чеклист целиком с неотвратимым каскадом по пунктам
+  - `kaiten_create_checklist_item` — добавить пункт в чеклист (text, sort_order, checked, due_date, responsible_id)
+  - `kaiten_update_checklist_item` — изменить пункт: tick/untick, rename, переназначить, переместить в другой чеклист (через `new_checklist_id`), очистить due_date/responsible через `null`
+  - `kaiten_delete_checklist_item` — удалить отдельный пункт чеклиста
+- **Tool count**: 26 → 33
+- **Idempotency**: все мутации чеклистов поддерживают `idempotency_key` (auto-generated если не задан)
+- **`kaiten_get_card` теперь показывает чеклисты** в markdown-выводе в новой секции `## ✅ Checklists` с прогрессом (done/total, %), статусами пунктов (✅/⬜), assignee и due_date
+
+### Notes
+- API Kaiten не предоставляет отдельный list-endpoint чеклистов карточки — они приходят вложенно в `GET /cards/{id}`. Поэтому единственный способ чтения — `kaiten_get_card`.
+
 ## [2.4.0] - 2025-10-22
 
 ### 🎛️ Token Economy & UX Release

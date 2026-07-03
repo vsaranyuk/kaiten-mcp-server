@@ -166,6 +166,73 @@ export const DeleteCommentSchema = z.object({
 }).strict();
 
 // ============================================
+// CHECKLIST SCHEMAS
+// ============================================
+
+// Kaiten requires either `name` or `source_share_id` for create — we validate that
+// at the tool-handler level so a clearer message is returned to the model rather than
+// a generic 422 from the API.
+
+export const CreateChecklistSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card to attach the checklist to'),
+  name: z.string().min(1).max(500).optional().describe('Checklist name (required unless source_share_id is provided)'),
+  sort_order: z.number().min(0).optional().describe('Position on the card (optional)'),
+  items_source_checklist_id: z.number().positive().int().optional().describe('Copy items from another checklist ID (optional)'),
+  exclude_item_ids: z.array(z.number().positive().int()).optional().describe('Item IDs to skip when copying from source checklist (optional)'),
+  source_share_id: z.number().positive().int().optional().describe('Share ID of a template checklist to instantiate (alternative to name)'),
+  idempotency_key: IdempotencyKeySchema,
+}).strict().refine(
+  (v) => Boolean(v.name) || Boolean(v.source_share_id),
+  {
+    message: 'Either `name` or `source_share_id` must be provided',
+    path: ['name'],
+  }
+);
+
+export const UpdateChecklistSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card containing the checklist'),
+  checklist_id: z.number().positive().int().describe('The ID of the checklist to update'),
+  name: z.string().min(1).max(500).optional().describe('New checklist name (optional)'),
+  sort_order: z.number().min(0).optional().describe('New position (optional)'),
+  idempotency_key: IdempotencyKeySchema,
+}).strict();
+
+export const DeleteChecklistSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card containing the checklist'),
+  checklist_id: z.number().positive().int().describe('The ID of the checklist to delete'),
+}).strict();
+
+export const CreateChecklistItemSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card containing the checklist'),
+  checklist_id: z.number().positive().int().describe('The ID of the checklist to add the item to'),
+  text: z.string().min(1).max(4096).describe('The text of the checklist item (max 4096 chars)'),
+  sort_order: z.number().min(0).optional().describe('Position within the checklist (optional)'),
+  checked: z.boolean().optional().describe('Initial state — true means pre-checked (optional)'),
+  due_date: z.string().optional().describe('Due date in YYYY-MM-DD format (optional)'),
+  responsible_id: z.number().positive().int().optional().describe('User ID responsible for this item (optional)'),
+  idempotency_key: IdempotencyKeySchema,
+}).strict();
+
+export const UpdateChecklistItemSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card containing the checklist'),
+  checklist_id: z.number().positive().int().describe('The ID of the checklist containing the item'),
+  item_id: z.number().positive().int().describe('The ID of the checklist item to update'),
+  text: z.string().min(1).max(4096).optional().describe('New text content (optional)'),
+  sort_order: z.number().min(0).optional().describe('New position (optional)'),
+  checked: z.boolean().optional().describe('New checked state (optional)'),
+  due_date: z.string().nullable().optional().describe('New due date in YYYY-MM-DD format, or null to clear (optional)'),
+  responsible_id: z.number().positive().int().nullable().optional().describe('New responsible user ID, or null to clear (optional)'),
+  new_checklist_id: z.number().positive().int().optional().describe('Move the item to a different checklist on the same card (optional). When provided, the Kaiten PATCH endpoint accepts checklist_id in the body, renaming the item\'s parent checklist.'),
+  idempotency_key: IdempotencyKeySchema,
+}).strict();
+
+export const DeleteChecklistItemSchema = z.object({
+  card_id: z.number().positive().int().describe('The ID of the card containing the checklist'),
+  checklist_id: z.number().positive().int().describe('The ID of the checklist containing the item'),
+  item_id: z.number().positive().int().describe('The ID of the checklist item to delete'),
+}).strict();
+
+// ============================================
 // SPACE SCHEMAS
 // ============================================
 
@@ -244,6 +311,12 @@ export type GetCardCommentsArgs = z.infer<typeof GetCardCommentsSchema>;
 export type CreateCommentArgs = z.infer<typeof CreateCommentSchema>;
 export type UpdateCommentArgs = z.infer<typeof UpdateCommentSchema>;
 export type DeleteCommentArgs = z.infer<typeof DeleteCommentSchema>;
+export type CreateChecklistArgs = z.infer<typeof CreateChecklistSchema>;
+export type UpdateChecklistArgs = z.infer<typeof UpdateChecklistSchema>;
+export type DeleteChecklistArgs = z.infer<typeof DeleteChecklistSchema>;
+export type CreateChecklistItemArgs = z.infer<typeof CreateChecklistItemSchema>;
+export type UpdateChecklistItemArgs = z.infer<typeof UpdateChecklistItemSchema>;
+export type DeleteChecklistItemArgs = z.infer<typeof DeleteChecklistItemSchema>;
 export type GetSpaceArgs = z.infer<typeof GetSpaceSchema>;
 export type ListBoardsArgs = z.infer<typeof ListBoardsSchema>;
 export type GetBoardArgs = z.infer<typeof GetBoardSchema>;

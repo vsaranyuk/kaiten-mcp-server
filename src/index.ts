@@ -22,11 +22,17 @@ import {
   KaitenClient,
   CreateCardParams,
   UpdateCardParams,
+  CreateChecklistParams,
+  UpdateChecklistParams,
+  CreateChecklistItemParams,
+  UpdateChecklistItemParams,
   KaitenCard,
   KaitenUser,
   KaitenSpace,
   KaitenBoard,
   KaitenComment,
+  KaitenChecklist,
+  KaitenChecklistItem,
   KaitenError,
 } from './kaiten-client.js';
 import {
@@ -41,6 +47,12 @@ import {
   CreateCommentSchema,
   UpdateCommentSchema,
   DeleteCommentSchema,
+  CreateChecklistSchema,
+  UpdateChecklistSchema,
+  DeleteChecklistSchema,
+  CreateChecklistItemSchema,
+  UpdateChecklistItemSchema,
+  DeleteChecklistItemSchema,
   GetSpaceSchema,
   ListBoardsSchema,
   GetBoardSchema,
@@ -110,6 +122,32 @@ function simplifyComment(comment: KaitenComment) {
   };
 }
 
+function simplifyChecklistItem(item: KaitenChecklistItem) {
+  return {
+    id: item.id,
+    text: item.text,
+    checked: !!item.checked,
+    sort_order: item.sort_order ?? null,
+    responsible_id: item.responsible_id ?? null,
+    due_date: item.due_date ?? null,
+  };
+}
+
+function simplifyChecklist(checklist: KaitenChecklist) {
+  const items = (checklist.items || []).map(simplifyChecklistItem);
+  const items_total = items.length;
+  const items_done = items.filter((i) => i.checked).length;
+  return {
+    id: checklist.id,
+    name: checklist.name,
+    sort_order: checklist.sort_order ?? null,
+    items_total,
+    items_done,
+    items_done_pct: items_total > 0 ? Math.round((items_done / items_total) * 100) : 0,
+    items,
+  };
+}
+
 interface SimplifiedCard {
   id: number;
   title: string;
@@ -140,6 +178,7 @@ interface SimplifiedCard {
   archived: boolean;
   size: number | null;
   due_date: string | null;
+  checklists: ReturnType<typeof simplifyChecklist>[];
 }
 
 function simplifyCard(card: KaitenCard): SimplifiedCard {
@@ -184,7 +223,8 @@ function simplifyCard(card: KaitenCard): SimplifiedCard {
     ...blockInfo,
     archived: !!card.archived,
     size: card.size || null,
-    due_date: card.due_date || null
+    due_date: card.due_date || null,
+    checklists: (card.checklists || []).map(simplifyChecklist)
   };
 }
 
@@ -1239,6 +1279,503 @@ RELATED TOOLS:
         },
       },
       required: ['card_id', 'comment_id'],
+    },
+  },
+  {
+    name: 'kaiten_create_checklist',
+    description: `Add a new checklist to a Kaiten card. Supports both blank checklists and instantiating items from a template (share) checklist. Supports idempotency.
+
+PURPOSE: Create checklists to track structured task lists on a card (e.g., acceptance criteria, sub-steps, QA checklist). Each checklist may contain multiple items that can be checked off independently. Use kaiten_get_card to inspect an existing checklist, or use source_share_id to clone items from a shared template.
+
+REQUIRED PARAMETERS (exactly one of these two):
+- card_id (required): Card ID to attach the checklist to. Positive integer.
+  How to find: Use kaiten_search_cards or kaiten_get_card.
+- name (conditionally required): Checklist name (1-500 chars) when not cloning from a template.
+  Examples: Acceptance Criteria, QA Checklist, Definition of Done.
+  Required unless you provide source_share_id instead.
+- source_share_id (conditionally required, alternative to name): Share ID of a template checklist whose items should be copied into the new checklist.
+
+OPTIONAL PARAMETERS:
+- sort_order (optional): Position of the checklist on the card. Non-negative number.
+- items_source_checklist_id (optional): Source checklist ID whose items should be copied (advanced; usually source_share_id is enough).
+- exclude_item_ids (optional): Item IDs that should NOT be copied when cloning items from a source checklist. Array of integers.
+- idempotency_key (optional): Unique key for safe retries. Auto-generated if omitted.
+
+RETURNS: The full new checklist object as JSON:
+- id: New checklist ID (use as checklist_id in subsequent calls)
+- name: The checklist name
+- card_id: Parent card ID
+- items: Initial items array (empty unless cloning from a source)
+- sort_order, created, updated timestamps
+
+USAGE EXAMPLES:
+✅ DO: Create blank checklist:
+  kaiten_create_checklist({card_id: 12345, name: 'Acceptance Criteria'})
+  → returns checklist_id, then call kaiten_create_checklist_item to add items
+
+✅ DO: Build a checklist + items in sequence:
+  1. kaiten_create_checklist({card_id: 12345, name: 'QA'}) → get checklist_id
+  2. kaiten_create_checklist_item({card_id, checklist_id, text: 'Run unit tests'})
+  3. kaiten_create_checklist_item({card_id, checklist_id, text: 'Run e2e tests'})
+  4. kaiten_get_card({card_id}) → verify the checklist is populated
+
+✅ DO: Workflow with share-based template (when admin provides share_id):
+  kaiten_create_checklist({card_id: 12345, source_share_id: 42})
+
+❌ DON'T: Omit both name AND source_share_id — Kaiten requires one of them (validation error).
+❌ DON'T: Use string IDs — all IDs are positive integers.
+
+ERRORS:
+- VALIDATION_ERROR (422): Neither name nor source_share_id provided, or names too long (>500 chars).
+  Solution: Provide exactly one of name / source_share_id.
+- NOT_FOUND (404): card_id doesn't exist.
+  Solution: Verify with kaiten_search_cards.
+- AUTH_ERROR (403): No permission to modify the card.
+  Solution: Check API token has write access to the card's space.
+
+IDEMPOTENCY:
+- Prevents duplicate checklists on retry.
+- Same idempotency_key returns existing checklist instead of creating a duplicate.
+- Auto-generated if omitted (recommended).
+
+RELATED TOOLS:
+- kaiten_get_card: See existing checklists on the card (with item-level progress).
+- kaiten_create_checklist_item: Add items into the new checklist.
+- kaiten_update_checklist: Rename or reorder.
+- kaiten_delete_checklist: Remove the checklist entirely.`,
+    annotations: {
+      readOnly: false,
+      destructive: false,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        name: {
+          type: 'string',
+          description: 'Checklist name (required unless source_share_id given)',
+        },
+        sort_order: {
+          type: 'number',
+          description: 'Position',
+        },
+        items_source_checklist_id: {
+          type: 'number',
+          description: 'Copy items from this checklist',
+        },
+        exclude_item_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Item IDs to skip when copying',
+        },
+        source_share_id: {
+          type: 'number',
+          description: 'Share ID of template (alternative to name)',
+        },
+      },
+      required: ['card_id'],
+    },
+  },
+  {
+    name: 'kaiten_update_checklist',
+    description: `Rename or reorder an existing checklist. Supports partial updates (only specified fields change) and idempotency.
+
+PURPOSE: Adjust a checklist's name or position on the card without touching its items.
+
+PARAMETERS:
+- card_id (required): Card containing the checklist. Positive integer.
+  How to find: Use kaiten_search_cards or kaiten_get_card.
+- checklist_id (required): Checklist ID. Positive integer.
+  How to find: Use kaiten_get_card to list checklists with their IDs.
+- name (optional): New name. 1-500 characters.
+- sort_order (optional): New position. Non-negative number.
+- idempotency_key (optional): Unique key for safe retries. Auto-generated if omitted.
+
+RETURNS: Updated checklist object as JSON with new name and/or sort_order plus current items array.
+
+USAGE EXAMPLES:
+✅ DO: Rename checklist:
+  kaiten_update_checklist({card_id: 12345, checklist_id: 678, name: 'DoD v2'})
+✅ DO: Move checklist position on card:
+  kaiten_update_checklist({card_id: 12345, checklist_id: 678, sort_order: 2})
+✅ DO: Rename AND reorder in one call:
+  kaiten_update_checklist({card_id: 12345, checklist_id: 678, name: 'QA', sort_order: 1})
+
+ERRORS:
+- NOT_FOUND (404): card_id or checklist_id doesn't exist.
+  Solution: Verify IDs with kaiten_get_card.
+- VALIDATION_ERROR (422): name empty or >500 chars, missing fields.
+  Solution: Provide a valid name (1-500 chars) when renaming.
+
+EDIT BEHAVIOR:
+- Only specified fields are modified.
+- Omitted fields remain unchanged.
+- The items array is NOT modified by this tool — use kaiten_create_checklist_item / kaiten_update_checklist_item for item-level changes.
+
+RELATED TOOLS:
+- kaiten_get_card: Inspect checklists and current values.
+- kaiten_create_checklist_item: Add new items to the checklist.
+- kaiten_delete_checklist: Remove the entire checklist.`,
+    annotations: {
+      readOnly: false,
+      destructive: false,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        checklist_id: {
+          type: 'number',
+          description: 'Checklist ID',
+        },
+        name: {
+          type: 'string',
+          description: 'New checklist name',
+        },
+        sort_order: {
+          type: 'number',
+          description: 'New position',
+        },
+      },
+      required: ['card_id', 'checklist_id'],
+    },
+  },
+  {
+    name: 'kaiten_delete_checklist',
+    description: `Delete an entire checklist from a card (and all of its items). Cannot be undone.
+
+PARAMETERS:
+- card_id (required): Card containing the checklist. Positive integer.
+  How to find: Use kaiten_search_cards or kaiten_get_card.
+- checklist_id (required): Checklist to remove. Positive integer.
+  How to find: Use kaiten_get_card to list checklists with their IDs.
+
+REMOVES:
+- The checklist itself
+- All checklist items within it
+
+RETURNS: Confirmation message; numeric checklist_id.
+
+⚠️ CASCADE WARNING:
+- This deletes the checklist AND all items inside.
+- Items are NOT recoverable.
+- Prefer kaiten_update_checklist_item (untick / change text) for surgical edits.
+
+USAGE EXAMPLES:
+✅ DO: Confirm before deleting:
+  1. kaiten_get_card({card_id: 12345}) → see '✅ Checklists' section
+  2. Confirm with user: Delete checklist #678 'QA' (5/8 items done)?
+  3. kaiten_delete_checklist({card_id: 12345, checklist_id: 678})
+
+ERRORS:
+- NOT_FOUND (404): card_id or checklist_id doesn't exist.
+  Solution: Verify with kaiten_get_card.
+- AUTH_ERROR (403): No permission.
+  Solution: Check API token has write access.
+
+RELATED TOOLS:
+- kaiten_get_card: Verify checklist before deletion (shows progress).
+- kaiten_create_checklist: Create a new checklist instead.`,
+    annotations: {
+      readOnly: false,
+      destructive: true,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        checklist_id: {
+          type: 'number',
+          description: 'Checklist ID',
+        },
+      },
+      required: ['card_id', 'checklist_id'],
+    },
+  },
+  {
+    name: 'kaiten_create_checklist_item',
+    description: `Add a single item (line) to an existing checklist. Supports optional assignee, due date, initial checked state, and custom position. Supports idempotency.
+
+PURPOSE: Append sub-tasks, acceptance criteria, or any structured line into a checklist. Combine with kaiten_create_checklist to build a card's task list incrementally.
+
+REQUIRED PARAMETERS:
+- card_id (required): Card containing the checklist. Positive integer.
+- checklist_id (required): Checklist to add the item to. Positive integer.
+  How to find: Use kaiten_get_card → '✅ Checklists' section lists each checklist with id and items.
+- text (required): Item text (1-4096 chars).
+  Examples: 'Run unit tests', 'Verify API response time <200ms', 'Get sign-off from @teamlead'.
+
+OPTIONAL PARAMETERS:
+- sort_order (optional): Position within the checklist. Non-negative number. If omitted, the item is appended.
+- checked (optional): Initial state as already-checked (true) or unchecked (false, default).
+- due_date (optional): Item-specific deadline in YYYY-MM-DD format (e.g., '2025-12-24'). Does NOT affect the parent card's due_date.
+- responsible_id (optional): User ID assigned to this item (use kaiten_list_users to find IDs).
+- idempotency_key (optional): Unique key for safe retries. Auto-generated if omitted.
+
+RETURNS: New item object as JSON with: id, text, checked, sort_order, checklist_id, responsible_id?, due_date?, created, updated.
+
+USAGE EXAMPLES:
+✅ DO: Add plain item:
+  kaiten_create_checklist_item({card_id: 12345, checklist_id: 678, text: 'Write unit tests'})
+
+✅ DO: Add assignee + due date:
+  kaiten_create_checklist_item({
+    card_id: 12345,
+    checklist_id: 678,
+    text: 'Review PR',
+    responsible_id: 222,
+    due_date: '2025-11-01'
+  })
+
+✅ DO: Pre-checked item (e.g., already done):
+  kaiten_create_checklist_item({
+    card_id: 12345,
+    checklist_id: 678,
+    text: 'Initial scaffolding (already merged)',
+    checked: true
+  })
+
+❌ DON'T: Exceed 4096 chars in text — Kaiten will reject (validation error).
+❌ DON'T: Provide due_date in non-YYYY-MM-DD format — use ISO date (YYYY-MM-DD); omit if not needed.
+
+ERRORS:
+- NOT_FOUND (404): card_id or checklist_id doesn't exist.
+  Solution: Verify with kaiten_get_card.
+- VALIDATION_ERROR (422): text empty or >4096 chars; invalid due_date format.
+  Solution: Provide meaningful text up to 4096 chars; use YYYY-MM-DD for due_date.
+
+RELATED TOOLS:
+- kaiten_update_checklist_item: Edit existing item (check/uncheck, rename, reassign).
+- kaiten_delete_checklist_item: Remove a single item.
+- kaiten_get_card: Read current checklist state.`,
+    annotations: {
+      readOnly: false,
+      destructive: false,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        checklist_id: {
+          type: 'number',
+          description: 'Checklist ID',
+        },
+        text: {
+          type: 'string',
+          description: 'Item text (max 4096 chars)',
+        },
+        sort_order: {
+          type: 'number',
+          description: 'Position',
+        },
+        checked: {
+          type: 'boolean',
+          description: 'Initial state (true=pre-checked)',
+        },
+        due_date: {
+          type: 'string',
+          description: 'Due date (YYYY-MM-DD)',
+        },
+        responsible_id: {
+          type: 'number',
+          description: 'Responsible user ID',
+        },
+      },
+      required: ['card_id', 'checklist_id', 'text'],
+    },
+  },
+  {
+    name: 'kaiten_update_checklist_item',
+    description: `Edit an existing checklist item — change its text, position, checked state, assignee, due date, or move it to another checklist. Supports partial updates and idempotency.
+
+PURPOSE: Mark items done, rename, reassign, reorder, or move items between checklists without recreating them. The item ID, creation timestamp, and checker info remain stable for already-checked items.
+
+REQUIRED PARAMETERS:
+- card_id (required): Card containing the checklist. Positive integer.
+- checklist_id (required): Checklist currently holding the item. Positive integer.
+- item_id (required): Item to update. Positive integer.
+  How to find: Use kaiten_get_card → '✅ Checklists' → item ID is shown as [#NNN].
+
+OPTIONAL PARAMETERS (pass at least one):
+- text (optional): New item text (1-4096 chars).
+- sort_order (optional): New position within the checklist.
+- checked (optional): Mark checked (true) or unchecked (false). This is the canonical way to tick off a checklist item.
+- due_date (optional): New YYYY-MM-DD deadline. Pass null to clear.
+- responsible_id (optional): New responsible user ID. Pass null to unassign.
+- checklist_id (optional): DIFFERENT — move the item to a different checklist within the same card. Use this to reorganize items between checklists. This is intentionally named new_checklist_id in the input to disambiguate.
+- idempotency_key (optional): Unique key for safe retries.
+
+NOTE on ambiguity: the input checklist_id is the CURRENT checklist holding the item. To MOVE the item to a different checklist, pass the target as new_checklist_id.
+
+RETURNS: Updated item object as JSON with current values.
+
+USAGE EXAMPLES:
+✅ DO: Tick off an item (most common use):
+  kaiten_update_checklist_item({card_id: 12345, checklist_id: 678, item_id: 11, checked: true})
+
+✅ DO: Untick (re-open):
+  kaiten_update_checklist_item({card_id: 12345, checklist_id: 678, item_id: 11, checked: false})
+
+✅ DO: Rename + reassign + set due date:
+  kaiten_update_checklist_item({
+    card_id: 12345,
+    checklist_id: 678,
+    item_id: 11,
+    text: 'Write integration tests',
+    responsible_id: 222,
+    due_date: '2025-11-15'
+  })
+
+✅ DO: Clear due date:
+  kaiten_update_checklist_item({
+    card_id: 12345, checklist_id: 678, item_id: 11, due_date: null
+  })
+
+✅ DO: Move item to a different checklist:
+  kaiten_update_checklist_item({
+    card_id: 12345, checklist_id: 678, item_id: 11, new_checklist_id: 999
+  })
+
+❌ DON'T: Forget that the checked field only mutates a single item — to bulk-update, call repeatedly.
+❌ DON'T: Use null in thanks-only-just-empty-string form — pass actual JSON null for nullable fields (due_date, responsible_id).
+
+ERRORS:
+- NOT_FOUND (404): card_id, checklist_id or item_id doesn't exist.
+  Solution: Verify with kaiten_get_card — only ACTIVE (non-deleted) items appear there.
+- VALIDATION_ERROR (422): text >4096 chars; invalid due_date format.
+- AUTH_ERROR (403): No permission to modify the card.
+  Solution: Check API token has write access to the card's space.
+
+RELATED TOOLS:
+- kaiten_get_card: Read current item state, including who checked it (checker_id / checked_at).
+- kaiten_create_checklist_item: Add a new item instead of editing existing.
+- kaiten_delete_checklist_item: Remove the item entirely.`,
+    annotations: {
+      readOnly: false,
+      destructive: false,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        checklist_id: {
+          type: 'number',
+          description: 'Current checklist ID holding the item',
+        },
+        item_id: {
+          type: 'number',
+          description: 'Checklist item ID',
+        },
+        text: {
+          type: 'string',
+          description: 'New text',
+        },
+        sort_order: {
+          type: 'number',
+          description: 'New position (optional)',
+        },
+        checked: {
+          type: 'boolean',
+          description: 'Mark checked/unchecked',
+        },
+        due_date: {
+          type: 'string',
+          description: 'YYYY-MM-DD or null to clear',
+        },
+        responsible_id: {
+          type: 'number',
+          description: 'User ID or null to clear',
+        },
+        new_checklist_id: {
+          type: 'number',
+          description: 'Move item to this checklist (optional)',
+        },
+      },
+      required: ['card_id', 'checklist_id', 'item_id'],
+    },
+  },
+  {
+    name: 'kaiten_delete_checklist_item',
+    description: `Remove a single checklist item without deleting the whole checklist. Cannot be undone.
+
+PARAMETERS:
+- card_id (required): Card containing the checklist. Positive integer.
+- checklist_id (required): Checklist holding the item. Positive integer.
+- item_id (required): Item to remove. Positive integer.
+  How to find: Use kaiten_get_card → '✅ Checklists' → item IDs are shown as [#NNN].
+
+REMOVES:
+- Just the specified item.
+- The checklist and its other items are unaffected.
+
+RETURNS: Confirmation message.
+
+USAGE EXAMPLES:
+✅ DO: Remove only the obsolete item:
+  kaiten_delete_checklist_item({card_id: 12345, checklist_id: 678, item_id: 11})
+
+✅ DO: Unticking is usually better than deleting — consider
+  kaiten_update_checklist_item({card_id, checklist_id, item_id, checked: false})
+  to preserve history of 'we chose not to do this'.
+
+❌ DON'T: Use this just to 'uncheck' — tick state can be toggled with kaiten_update_checklist_item({checked: false}).
+
+ERRORS:
+- NOT_FOUND (404): any of card_id / checklist_id / item_id doesn't exist (or item is already deleted).
+  Solution: Re-read with kaiten_get_card; only active items are listed there.
+- AUTH_ERROR (403): No permission.
+
+RELATED TOOLS:
+- kaiten_update_checklist_item: Edit item (preferred for 'unchecking' or minor changes).
+- kaiten_delete_checklist: Remove the entire checklist + all items.`,
+    annotations: {
+      readOnly: false,
+      destructive: true,
+      idempotent: true,
+      openWorld: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        card_id: {
+          type: 'number',
+          description: 'Card ID',
+        },
+        checklist_id: {
+          type: 'number',
+          description: 'Checklist ID',
+        },
+        item_id: {
+          type: 'number',
+          description: 'Checklist item ID',
+        },
+      },
+      required: ['card_id', 'checklist_id', 'item_id'],
     },
   },
   {
@@ -2382,7 +2919,7 @@ RELATED TOOLS:
 const server = new Server(
   {
     name: 'kaiten-mcp-server',
-    version: '2.3.0',
+    version: '2.4.1',
   },
   {
     capabilities: {
@@ -2690,6 +3227,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           output += `\n## Description\n${simplified.description}\n`;
         }
 
+        // Checklists section
+        const checklists = card.checklists || [];
+        if (checklists.length > 0) {
+          output += `\n## ✅ Checklists (${checklists.length})\n`;
+          checklists.forEach((cl) => {
+            const items = cl.items || [];
+            const total = items.length;
+            const done = items.filter((i) => !!i.checked).length;
+            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            output += `\n### 📋 ${cl.name} (#${cl.id}) — ${done}/${total} done (${pct}%)\n`;
+            if (total === 0) {
+              output += `   (no items)\n`;
+            } else {
+              items.forEach((it) => {
+                const icon = it.checked ? '✅' : '⬜';
+                const meta = [];
+                if (it.responsible_id != null) meta.push(`👤 #${it.responsible_id}`);
+                if (it.due_date) meta.push(`📅 ${it.due_date}`);
+                const metaStr = meta.length > 0 ? ` · ${meta.join(' · ')}` : '';
+                output += `   ${icon} [#${it.id}] ${it.text}${metaStr}\n`;
+              });
+            }
+          });
+        }
+
         return {
           content: [
             {
@@ -2823,6 +3385,139 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             {
               type: 'text' as const,
               text: `Comment ${validatedArgs.comment_id} deleted successfully`,
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_create_checklist': {
+        const validatedArgs = CreateChecklistSchema.parse(args);
+        const params: CreateChecklistParams = {};
+        if (validatedArgs.name) params.name = validatedArgs.name;
+        if (validatedArgs.sort_order !== undefined) params.sort_order = validatedArgs.sort_order;
+        if (validatedArgs.items_source_checklist_id) {
+          params.items_source_checklist_id = validatedArgs.items_source_checklist_id;
+        }
+        if (validatedArgs.exclude_item_ids) params.exclude_item_ids = validatedArgs.exclude_item_ids;
+        if (validatedArgs.source_share_id) params.source_share_id = validatedArgs.source_share_id;
+
+        const checklist = await kaitenClient.createChecklist(validatedArgs.card_id, params, signal);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(checklist, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_update_checklist': {
+        const validatedArgs = UpdateChecklistSchema.parse(args);
+        const params: UpdateChecklistParams = {};
+        if (validatedArgs.name) params.name = validatedArgs.name;
+        if (validatedArgs.sort_order !== undefined) params.sort_order = validatedArgs.sort_order;
+
+        const checklist = await kaitenClient.updateChecklist(
+          validatedArgs.card_id,
+          validatedArgs.checklist_id,
+          params,
+          signal
+        );
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(checklist, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_delete_checklist': {
+        const validatedArgs = DeleteChecklistSchema.parse(args);
+        await kaitenClient.deleteChecklist(validatedArgs.card_id, validatedArgs.checklist_id, signal);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `Checklist ${validatedArgs.checklist_id} deleted successfully`,
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_create_checklist_item': {
+        const validatedArgs = CreateChecklistItemSchema.parse(args);
+        const params: CreateChecklistItemParams = {
+          text: validatedArgs.text,
+        };
+        if (validatedArgs.sort_order !== undefined) params.sort_order = validatedArgs.sort_order;
+        if (validatedArgs.checked !== undefined) params.checked = validatedArgs.checked;
+        if (validatedArgs.due_date) params.due_date = validatedArgs.due_date;
+        if (validatedArgs.responsible_id !== undefined) params.responsible_id = validatedArgs.responsible_id;
+
+        const item = await kaitenClient.createChecklistItem(
+          validatedArgs.card_id,
+          validatedArgs.checklist_id,
+          params,
+          signal
+        );
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(item, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_update_checklist_item': {
+        const validatedArgs = UpdateChecklistItemSchema.parse(args);
+        const params: UpdateChecklistItemParams = {};
+        if (validatedArgs.text !== undefined) params.text = validatedArgs.text;
+        if (validatedArgs.sort_order !== undefined) params.sort_order = validatedArgs.sort_order;
+        if (validatedArgs.checked !== undefined) params.checked = validatedArgs.checked;
+        if (validatedArgs.due_date !== undefined) params.due_date = validatedArgs.due_date;
+        if (validatedArgs.responsible_id !== undefined) params.responsible_id = validatedArgs.responsible_id;
+        // new_checklist_id moves the item to a different checklist on the same card.
+        // Note: the API also accepts checklist_id in the patch body for moving an item;
+        // we reuse UpdateChecklistItemParams.checklist_id for that purpose.
+        if (validatedArgs.new_checklist_id !== undefined) {
+          params.checklist_id = validatedArgs.new_checklist_id;
+        }
+
+        const item = await kaitenClient.updateChecklistItem(
+          validatedArgs.card_id,
+          validatedArgs.checklist_id,
+          validatedArgs.item_id,
+          params,
+          signal
+        );
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(item, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'kaiten_delete_checklist_item': {
+        const validatedArgs = DeleteChecklistItemSchema.parse(args);
+        await kaitenClient.deleteChecklistItem(
+          validatedArgs.card_id,
+          validatedArgs.checklist_id,
+          validatedArgs.item_id,
+          signal
+        );
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `Checklist item ${validatedArgs.item_id} deleted successfully`,
             },
           ],
         };
@@ -3312,7 +4007,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'kaiten_get_status': {
         const status = {
-          version: '2.3.0',
+          version: '2.4.1',
           config: {
             api_url: config.KAITEN_API_URL,
             default_space_id: config.KAITEN_DEFAULT_SPACE_ID || null,
@@ -3446,11 +4141,11 @@ async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   logger.info('Kaiten MCP Server started', {
-    version: '2.3.0',
+    version: '2.4.1',
     tools: tools.length,
     logging_enabled: logger.getConfig().enabled,
   }, 'main');
-  console.error('Kaiten MCP Server v2.3.0 running on stdio');
+  console.error('Kaiten MCP Server v2.4.1 running on stdio');
   console.error(`- Tools: ${tools.length} available`);
   console.error('- Resources: Enabled (cards, spaces, boards)');
   console.error('- Prompts: Server prompt configured');

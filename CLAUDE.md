@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is an MCP (Model Context Protocol) server for Kaiten API integration. It provides 26 tools for managing Kaiten cards, comments, spaces, and boards directly from Claude Desktop. The server is production-ready with comprehensive logging, caching, retry logic, and concurrency control.
+This is an MCP (Model Context Protocol) server for Kaiten API integration. It provides 33 tools for managing Kaiten cards, comments, checklists, spaces, and boards directly from Claude Desktop. The server is production-ready with comprehensive logging, caching, retry logic, and concurrency control.
 
-**Current Version:** 2.3.0
+**Current Version:** 2.4.1
 
 ## Development Commands
 
@@ -44,55 +44,26 @@ Reference: src/config.ts:126-152 implements the `safeLog` wrapper.
 
 ## Architecture Overview
 
-### Core Components
+The server is a thin MCP transport layer over a Kaiten API client. The flow is always:
+**MCP tool handler (src/index.ts) → KaitenClient method (src/kaiten-client.ts) → Kaiten REST API**
 
-1. **src/index.ts** (main MCP server)
-   - Implements MCP Server with stdio transport
-   - Defines 26 tool handlers (cards, comments, spaces, boards, cache, logging)
-   - Implements MCP Resources (kaiten-card:///, kaiten-space:///, etc.)
-   - Implements Server Prompts with usage instructions
-   - Uses Zod schemas for all tool parameter validation
+**src/index.ts** — Entry point. Registers all 26 tools, resources, and prompts. All tool handlers follow the same pattern: validate input with Zod, call the appropriate KaitenClient method, apply verbosity/formatting via `src/utils.ts`, return. Uses Zod schemas from `src/schemas.ts` for all parameter validation.
 
-2. **src/kaiten-client.ts** (API client)
-   - Axios-based HTTP client with retry logic (3 retries with exponential backoff)
-   - p-queue for concurrency control (default: 5 concurrent requests)
-   - Enhanced error handling with KaitenError class (categorized error types)
-   - Idempotency key support for safe retries on mutations
-   - Logging middleware integration for request/response tracking
+**src/kaiten-client.ts** — Single Axios instance with retry logic (3 retries, exponential backoff). All API calls go through `queuedRequest()` which enforces concurrency limits via p-queue. Exposes one method per API endpoint. Custom error type `KaitenError` categorizes failures (AUTH_ERROR, RATE_LIMITED, NOT_FOUND, etc.) with a `hint` field for actionable guidance.
 
-3. **src/config.ts** (configuration & validation)
-   - Zod-based runtime validation for all ENV variables
-   - Validates API_URL format (must end with `/api/latest`)
-   - Validates API_TOKEN length (min 20 chars)
-   - `redactSecrets()` function - masks tokens in logs/errors
-   - `safeLog` wrapper - stderr-safe logging that never touches stdout
+**src/config.ts** — Zod validation of all ENV variables at startup. Exports `safeLog` (stderr-only logging wrapper) and `redactSecrets()` (masks tokens in all output).
 
-4. **src/cache.ts** (LRU cache)
-   - LRU cache with TTL for spaces, boards, users
-   - Default: 100 items per cache type, 300s TTL
-   - Automatic expiration checks
-   - Cache statistics via `getStats()`
+**src/utils.ts** — Verbosity application (`applyCardVerbosity`, `applyUserVerbosity`, `applyBoardVerbosity`) and response formatting (`applyResponseFormat`). Also handles response truncation at 100k characters.
 
-5. **src/schemas.ts** (Zod validation schemas)
-   - 15+ Zod schemas for all tool parameters
-   - VerbosityEnum: minimal | normal | debug
-   - Idempotency key validation
-   - Structured error responses
+**src/schemas.ts** — All Zod schemas. `VerbosityEnum` = `minimal | normal | detailed`. `ResponseFormatEnum` = `json | markdown`.
 
-6. **src/logging/** (v2.3.0 logging system)
-   - **logger.ts** - Unified singleton logger
-   - **file-logger.ts** - Pino JSON file logging with secret redaction
-   - **mcp-logger.ts** - MCP notifications/message logger
-   - **metrics.ts** - Performance metrics collector (latency, success rate, cache hits)
-   - **types.ts** - RFC 5424 log levels + TypeScript types
+**src/logging/** — v2.4.0 logging system: `logger.ts` (singleton), `file-logger.ts` (Pino JSON), `mcp-logger.ts` (MCP notifications), `metrics.ts` (latency, success rate, cache hit rate).
 
-7. **src/middleware/logging-middleware.ts**
-   - Axios interceptor for HTTP request/response logging
-   - Automatic metrics recording for all API calls
+**src/middleware/logging-middleware.ts** — Axios interceptor that logs all requests/responses and records metrics.
 
 ### Key Design Patterns
 
-**Default Space ID Pattern:**
+**Default Space ID:**
 - All card operations default to `KAITEN_DEFAULT_SPACE_ID` if set
 - User must explicitly ask to search "in all spaces" to override
 - See DEFAULT_SPACE_GUIDE.md for details
@@ -101,23 +72,23 @@ Reference: src/config.ts:126-152 implements the `safeLog` wrapper.
 - All read tools support `verbosity` parameter:
   - `minimal` - Only id + name/title (for lists)
   - `normal` - Simplified/essential fields (default)
-  - `debug` - Full API response with all metadata
-- Applied via `applyVerbosity()` helper in src/index.ts
+  - `detailed` - Full API response with all metadata
+- Applied via `applyCardVerbosity()` in src/utils.ts
 
-**Idempotency Pattern:**
+**Idempotency:**
 - Mutations (create_card, update_card, create_comment, update_comment) support `idempotency_key` parameter
 - Client sends `Idempotency-Key` header to Kaiten API
 - Prevents duplicate operations on retry
 
-**Error Handling Pattern:**
-- `KaitenError` class with categorized types: AUTH_ERROR, RATE_LIMITED, NOT_FOUND, TIMEOUT, VALIDATION_ERROR, API_ERROR, NETWORK_ERROR
-- Each error includes `hint` field with actionable guidance
+**Error Handling:**
+- `KaitenError` class with types: AUTH_ERROR, RATE_LIMITED, NOT_FOUND, TIMEOUT, VALIDATION_ERROR, API_ERROR, NETWORK_ERROR
+- Each error includes a `hint` field with actionable guidance
 - All errors are JSON-serializable via `toJSON()`
 
-**Helper Functions Pattern:**
-- `simplifyUser()`, `simplifySpace()`, `simplifyCard()`, `simplifyComment()` in src/index.ts
-- Reduce response sizes by 92-96% (removes base64 avatars, permissions, UI metadata)
-- Enhanced `simplifyCard()` adds human-readable fields: board_title, column_title, owner_name, members
+**Helper Functions (src/index.ts):**
+- `simplifyUser()`, `simplifySpace()`, `simplifyCard()`, `simplifyComment()` — strip base64 avatars, permissions, UI metadata; reduce response sizes by 92-96%
+- `simplifyCard()` adds human-readable fields: `board_title`, `column_title`, `owner_name`, `members`
+- `simplifyCardCompact()` — ultra-minimal for list views
 
 ## Configuration
 
@@ -135,7 +106,7 @@ KAITEN_CACHE_TTL_SECONDS=300        # 0 to disable, default: 300
 KAITEN_REQUEST_TIMEOUT_MS=10000     # 1-60000, default: 10000
 ```
 
-Logging configuration (v2.3.0):
+Logging configuration (v2.4.0):
 ```env
 KAITEN_LOG_ENABLED=true                          # Master switch
 KAITEN_LOG_LEVEL=error                           # debug|info|notice|warning|error|critical|alert|emergency
@@ -156,13 +127,7 @@ KAITEN_LOG_METRICS=false                         # Collect performance metrics
 When adding a new MCP tool:
 
 1. **Define Zod schema** in src/schemas.ts
-   ```typescript
-   export const MyToolSchema = z.object({
-     param: z.number().describe("Parameter description")
-   });
-   ```
-
-2. **Add to KaitenClient** (if new API call needed) in src/kaiten-client.ts
+2. **Add to KaitenClient** in src/kaiten-client.ts if a new API call is needed
    ```typescript
    async myMethod(param: number): Promise<Result> {
      return this.queuedRequest<Result>('/endpoint', {
@@ -171,16 +136,8 @@ When adding a new MCP tool:
      });
    }
    ```
-
-3. **Register tool** in src/index.ts
-   - Add to `tools` array in ListToolsRequest handler
-   - Add case to CallToolRequest handler with Zod validation
-   - Use `simplify*()` helpers to reduce response size
-   - Apply verbosity if it's a read operation
-
-4. **Update documentation**
-   - Increment tool count in package.json, README.md, CHANGELOG.md
-   - Add to TOOLS.md if it exists
+3. **Register tool** in src/index.ts: add to `tools` array (ListToolsRequest) and add a case (CallToolRequest). Use `applyCardVerbosity()` for read operations and `applyResponseFormat()` for output.
+4. **Update docs**: Increment tool count in package.json, README.md, CHANGELOG.md
 
 ## Testing with MCP Inspector
 
@@ -197,12 +154,13 @@ MCP Inspector provides:
 
 ## Common Pitfalls
 
-1. **Never write to stdout directly** - Use safeLog.* functions
-2. **Always simplify responses** - Use helper functions to avoid "Tool result is too large"
-3. **Default space ID** - Remember all operations default to KAITEN_DEFAULT_SPACE_ID
-4. **Condition parameter** - Cards default to condition=1 (active), user must explicitly request condition=2 (archived)
-5. **Board справочники** - Use kaiten_list_columns/lanes/types to get valid IDs before creating/updating cards
-6. **Secrets in logs** - All token redaction is automatic via `redactSecrets()` in config.ts
+1. **Never write to stdout directly** - Use safeLog.* functions from src/config.ts
+2. **Always simplify responses** - Use `applyCardVerbosity()` etc. from src/utils.ts to avoid "Tool result is too large"
+3. **Default space ID** - All card operations default to `KAITEN_DEFAULT_SPACE_ID` if set
+4. **Condition parameter** - Cards default to `condition=1` (active); user must explicitly request `condition=2` (archived)
+5. **Board справочники** - Use `kaiten_list_columns/lanes/types` to get valid IDs before creating/updating cards
+6. **Verbosity values** - Use `minimal | normal | detailed` (not `debug` or other values)
+7. **No test suite** - `npm test` is a stub; there are no test files or test framework configured
 
 ## Deployment to Claude Desktop
 
@@ -220,11 +178,3 @@ MCP Inspector provides:
    }
    ```
 3. Restart Claude Desktop completely (⌘+Q / Alt+F4)
-
-## Key Files Reference
-
-- **CHANGELOG.md** - Complete version history with detailed changes
-- **TOOLS.md** - Full reference for all 26 tools
-- **DEFAULT_SPACE_GUIDE.md** - Default space behavior documentation
-- **LOGGING_IMPLEMENTATION_PLAN.md** - v2.3.0 logging architecture
-- **.env.example** - All ENV variables with profiles

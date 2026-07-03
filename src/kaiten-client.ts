@@ -129,6 +129,8 @@ export interface KaitenCard {
   // Populated by additional requests
   parent_cards?: KaitenCard[];
   children_cards?: KaitenCard[];
+  // Checklists (returned inline with the card by the Kaiten API)
+  checklists?: KaitenChecklist[];
 }
 
 export interface KaitenComment {
@@ -139,6 +141,69 @@ export interface KaitenComment {
   text: string;
   created: string;
   updated?: string;
+}
+
+export interface KaitenChecklistItem {
+  id: number;
+  text: string;
+  checked: boolean;
+  sort_order?: number;
+  checklist_id?: number;
+  user_id?: number;
+  checker_id?: number | null;
+  checked_at?: string | null;
+  responsible_id?: number | null;
+  due_date?: string | null;
+  deleted?: boolean;
+  created?: string;
+  updated?: string;
+}
+
+export interface KaitenChecklist {
+  id: number;
+  name: string;
+  card_id?: number;
+  policy_id?: number | null;
+  source?: string | null;
+  sort_order?: number;
+  deleted?: boolean;
+  items?: KaitenChecklistItem[];
+  created?: string;
+  updated?: string;
+}
+
+export interface CreateChecklistParams {
+  name?: string;
+  sort_order?: number;
+  items_source_checklist_id?: number;
+  exclude_item_ids?: number[];
+  source_share_id?: number;
+  idempotency_key?: string;
+}
+
+export interface UpdateChecklistParams {
+  name?: string;
+  sort_order?: number;
+  idempotency_key?: string;
+}
+
+export interface CreateChecklistItemParams {
+  text: string;
+  sort_order?: number;
+  checked?: boolean;
+  due_date?: string | null;
+  responsible_id?: number | null;
+  idempotency_key?: string;
+}
+
+export interface UpdateChecklistItemParams {
+  text?: string;
+  sort_order?: number;
+  checked?: boolean;
+  due_date?: string | null;
+  responsible_id?: number | null;
+  checklist_id?: number;
+  idempotency_key?: string;
 }
 
 export interface KaitenSpace {
@@ -199,7 +264,7 @@ export class KaitenClient {
       headers: {
         'Authorization': `Bearer ${apiToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'mcp-kaiten/2.2.0 (+https://github.com/yourusername/mcp-kaiten)',
+        'User-Agent': 'mcp-kaiten/2.4.1 (+https://github.com/yourusername/mcp-kaiten)',
       },
       timeout: config.KAITEN_REQUEST_TIMEOUT_MS,
     });
@@ -571,6 +636,79 @@ export class KaitenClient {
   async deleteComment(cardId: number, commentId: number, signal?: AbortSignal): Promise<void> {
     return this.queuedRequest(async () => {
       await this.client.delete(`/cards/${cardId}/comments/${commentId}`, { signal });
+    }, signal);
+  }
+
+  // Checklist operations
+  async createChecklist(cardId: number, params: CreateChecklistParams, signal?: AbortSignal): Promise<KaitenChecklist> {
+    return this.queuedRequest(async () => {
+      const { idempotency_key, ...checklistData } = params;
+      const key = idempotency_key || this.generateIdempotencyKey();
+      const headers = { 'Idempotency-Key': key };
+      const response = await this.client.post(`/cards/${cardId}/checklists`, checklistData, { headers, signal });
+      return response.data;
+    }, signal);
+  }
+
+  async updateChecklist(cardId: number, checklistId: number, params: UpdateChecklistParams, signal?: AbortSignal): Promise<KaitenChecklist> {
+    return this.queuedRequest(async () => {
+      const { idempotency_key, ...checklistData } = params;
+      const key = idempotency_key || this.generateIdempotencyKey();
+      const headers = { 'Idempotency-Key': key };
+      const response = await this.client.patch(`/cards/${cardId}/checklists/${checklistId}`, checklistData, { headers, signal });
+      return response.data;
+    }, signal);
+  }
+
+  async deleteChecklist(cardId: number, checklistId: number, signal?: AbortSignal): Promise<void> {
+    return this.queuedRequest(async () => {
+      await this.client.delete(`/cards/${cardId}/checklists/${checklistId}`, { signal });
+    }, signal);
+  }
+
+  // Checklist item operations
+  async createChecklistItem(
+    cardId: number,
+    checklistId: number,
+    params: CreateChecklistItemParams,
+    signal?: AbortSignal
+  ): Promise<KaitenChecklistItem> {
+    return this.queuedRequest(async () => {
+      const { idempotency_key, ...itemData } = params;
+      const key = idempotency_key || this.generateIdempotencyKey();
+      const headers = { 'Idempotency-Key': key };
+      const response = await this.client.post(
+        `/cards/${cardId}/checklists/${checklistId}/items`,
+        itemData,
+        { headers, signal }
+      );
+      return response.data;
+    }, signal);
+  }
+
+  async updateChecklistItem(
+    cardId: number,
+    checklistId: number,
+    itemId: number,
+    params: UpdateChecklistItemParams,
+    signal?: AbortSignal
+  ): Promise<KaitenChecklistItem> {
+    return this.queuedRequest(async () => {
+      const { idempotency_key, ...itemData } = params;
+      const key = idempotency_key || this.generateIdempotencyKey();
+      const headers = { 'Idempotency-Key': key };
+      const response = await this.client.patch(
+        `/cards/${cardId}/checklists/${checklistId}/items/${itemId}`,
+        itemData,
+        { headers, signal }
+      );
+      return response.data;
+    }, signal);
+  }
+
+  async deleteChecklistItem(cardId: number, checklistId: number, itemId: number, signal?: AbortSignal): Promise<void> {
+    return this.queuedRequest(async () => {
+      await this.client.delete(`/cards/${cardId}/checklists/${checklistId}/items/${itemId}`, { signal });
     }, signal);
   }
 
