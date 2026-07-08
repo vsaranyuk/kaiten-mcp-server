@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/vsaranyuk-kaiten-mcp-server-badge.png)](https://mseep.ai/app/vsaranyuk-kaiten-mcp-server)
+
 # Kaiten MCP Server
 
 MCP сервер для интеграции Kaiten API с Claude Desktop. Позволяет управлять карточками, комментариями и пространствами Kaiten напрямую из Claude.
